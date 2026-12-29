@@ -1,0 +1,69 @@
+rules_version = '2';
+
+// FreeSlot Zero-Trust Client Rules:
+// - Clients NEVER write directly to users, societies, services, bookings, offers, notifications, or audit logs.
+// - ALL privileged operations execute through trusted Firebase Cloud Functions (Admin SDK).
+// - Direct client reads are scoped strictly to authenticated users inside their own society.
+// - Contact privacy (phone numbers, flat numbers) is served exclusively via authorized Cloud Function snapshots.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function hasClaimRole(role) {
+      return isSignedIn() && request.auth.token.role == role;
+    }
+
+    function inSameSociety(societyId) {
+      return isSignedIn() && request.auth.token.societyId == societyId;
+    }
+
+    match /societies/{societyId} {
+      allow read: if inSameSociety(societyId);
+      allow write: if false;
+    }
+
+    match /services/{serviceId} {
+      allow read: if inSameSociety(resource.data.societyId);
+      allow write: if false;
+    }
+
+    // Read own user profile metadata only; admin reads via Cloud Functions
+    match /users/{userId} {
+      allow read: if isSignedIn() && (
+        request.auth.token.userId == userId ||
+        (hasClaimRole('admin') && inSameSociety(resource.data.societyId))
+      );
+      allow write: if false;
+    }
+
+    // Used purely as real-time change signals; full privacy-filtered snapshots come from Cloud Functions
+    match /bookings/{bookingId} {
+      allow read: if isSignedIn() && inSameSociety(resource.data.societyId) && (
+        hasClaimRole('admin') ||
+        resource.data.residentId == request.auth.token.userId ||
+        resource.data.assignedHelperId == request.auth.token.userId
+      );
+      allow write: if false;
+    }
+
+    match /offers/{offerId} {
+      allow read: if isSignedIn() && inSameSociety(resource.data.societyId) && (
+        hasClaimRole('admin') ||
+        resource.data.helperId == request.auth.token.userId
+      );
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.token.userId;
+      allow write: if false;
+    }
+
+    match /auditLog/{logId} {
+      allow read: if hasClaimRole('admin') && inSameSociety(resource.data.societyId);
+      allow write: if false;
+    }
+  }
+}
